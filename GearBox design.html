@@ -1,0 +1,1082 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ทฤษฎีและการออกแบบชุดเกียร์ (Gearbox Simulator)</title>
+  
+  <!-- Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  
+  <!-- FontAwesome Icons -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+
+  <!-- React & ReactDOM -->
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  
+  <!-- Babel for JSX -->
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+  <style>
+    body {
+      font-family: 'Prompt', sans-serif;
+      background-color: #f1f5f9;
+    }
+    @keyframes spin-gear {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
+    }
+    .animate-spin-gear-slow {
+      animation: spin-gear 60s linear infinite;
+    }
+    .hide-scroll::-webkit-scrollbar { display: none; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useMemo, useEffect } = React;
+
+    // --- คอมโพเนนต์สำหรับวาดรูปเฟือง (SVG Gear) ---
+    const GearSVG = ({ teeth, radius, cx, cy, color, duration, direction, offsetAngle = 0 }) => {
+      const addendum = 8;
+      const dedendum = 8;
+      const innerRadius = radius - dedendum;
+      const outerRadius = radius + addendum;
+      const angleStep = (Math.PI * 2) / teeth;
+
+      let path = "";
+      for (let i = 0; i < teeth; i++) {
+        const a1 = i * angleStep - angleStep * 0.2;
+        const a2 = i * angleStep - angleStep * 0.1;
+        const a3 = i * angleStep + angleStep * 0.1;
+        const a4 = i * angleStep + angleStep * 0.2;
+
+        if (i === 0) path += `M ${innerRadius * Math.cos(a1)} ${innerRadius * Math.sin(a1)} `;
+        else path += `L ${innerRadius * Math.cos(a1)} ${innerRadius * Math.sin(a1)} `;
+
+        path += `L ${outerRadius * Math.cos(a2)} ${outerRadius * Math.sin(a2)} `;
+        path += `L ${outerRadius * Math.cos(a3)} ${outerRadius * Math.sin(a3)} `;
+        path += `L ${innerRadius * Math.cos(a4)} ${innerRadius * Math.sin(a4)} `;
+      }
+      path += "Z";
+
+      // จำกัดความเร็วสูงสุดในแอนิเมชันไม่ให้หมุนจนตาลาย
+      const safeDuration = Math.max(0.5, duration);
+
+      return (
+        <g transform={`translate(${cx}, ${cy})`}>
+          <g transform={`rotate(${offsetAngle})`} style={{ animation: `spin-gear ${safeDuration}s linear infinite ${direction}`, transformOrigin: '0px 0px' }}>
+            <path d={path} fill={color} stroke="rgba(0,0,0,0.2)" strokeWidth="2" />
+            <circle r={radius} fill="none" stroke="rgba(255,255,255,0.6)" strokeWidth="1.5" strokeDasharray="4 4" />
+            <circle r={innerRadius - 6 > 0 ? innerRadius - 6 : 0} fill="none" stroke="rgba(0,0,0,0.1)" strokeWidth="4" />
+            <circle r={10} fill="white" />
+            <circle r={4} fill="rgba(0,0,0,0.3)" />
+            
+            <circle r={4} cx={radius * 0.6} cy={0} fill="rgba(255,255,255,0.8)" />
+            <circle r={4} cx={-radius * 0.6} cy={0} fill="rgba(255,255,255,0.8)" />
+            <circle r={0} cy={radius * 0.6} fill="rgba(255,255,255,0.8)" />
+            <circle r={4} cx={0} cy={-radius * 0.6} fill="rgba(255,255,255,0.8)" />
+          </g>
+        </g>
+      );
+    };
+
+    function App() {
+      // State สำหรับควบคุมหน้าจอหลัก (ทฤษฎี vs โปรแกรมจำลอง)
+      const [appMode, setAppMode] = useState('theory'); // 'theory' | 'simulator'
+
+      // 1. State สำหรับตัวแปรหลัก
+      const [nMin, setNMin] = useState(100);
+      const [nMax, setNMax] = useState(630);
+      const [motorSpeed, setMotorSpeed] = useState(1440);
+      const [pulleyRatio, setPulleyRatio] = useState(0.18); 
+
+      // 2. State สำหรับกลุ่มฟันเฟือง 2 กลุ่ม
+      const [c1, setC1] = useState(60);
+      const [pairs1, setPairs1] = useState([
+        { id: 11, m: -1 }, 
+        { id: 12, m: 0 },  
+        { id: 13, m: 1 }   
+      ]);
+
+      const [c2, setC2] = useState(90);
+      const [pairs2, setPairs2] = useState([
+        { id: 21, m: -3 }, 
+        { id: 22, m: 0 },  
+        { id: 23, m: 3 }   
+      ]);
+
+      const [activeTab, setActiveTab] = useState(1);
+      const [activeStep, setActiveStep] = useState(1);
+
+      const zCount = pairs1.length * pairs2.length;
+
+      const phi = useMemo(() => {
+        if (nMin >= nMax || zCount <= 1) return 1;
+        return Math.pow(nMax / nMin, 1 / (zCount - 1));
+      }, [nMin, nMax, zCount]);
+
+      const recalculateMultipliers = (arr1, arr2) => {
+        const n1 = arr1.length;
+        const n2 = arr2.length;
+        
+        const updated1 = arr1.map((p, i) => ({ ...p, m: i - Math.floor(n1 / 2) }));
+        const updated2 = arr2.map((p, i) => ({ ...p, m: (i - Math.floor(n2 / 2)) * n1 }));
+        
+        setPairs1(updated1);
+        setPairs2(updated2);
+        setActiveStep(prev => Math.min(prev, n1 * n2));
+      };
+
+      const handleAddPair1 = () => {
+        const newPairs = [...pairs1, { id: Date.now(), m: 0 }];
+        recalculateMultipliers(newPairs, pairs2);
+      };
+
+      const handleRemovePair1 = (id) => {
+        const newPairs = pairs1.filter(p => p.id !== id);
+        recalculateMultipliers(newPairs, pairs2);
+      };
+
+      const handleAddPair2 = () => {
+        const newPairs = [...pairs2, { id: Date.now(), m: 0 }];
+        recalculateMultipliers(pairs1, newPairs);
+      };
+
+      const handleRemovePair2 = (id) => {
+        const newPairs = pairs2.filter(p => p.id !== id);
+        recalculateMultipliers(pairs1, newPairs);
+      };
+
+      useEffect(() => {
+        let maxRatio = 0;
+        pairs1.forEach(p1 => {
+          const targetRatio1 = Math.pow(phi, p1.m);
+          const z1_1 = Math.round(c1 / (1 + targetRatio1));
+          const z2_1 = c1 - z1_1;
+          const actualRatio1 = z2_1 / z1_1;
+          
+          pairs2.forEach(p2 => {
+            const targetRatio2 = Math.pow(phi, p2.m);
+            const z1_2 = Math.round(c2 / (1 + targetRatio2));
+            const z2_2 = c2 - z1_2;
+            const actualRatio2 = z2_2 / z1_2;
+            
+            const overallRatio = actualRatio1 * actualRatio2;
+            if (overallRatio > maxRatio) maxRatio = overallRatio;
+          });
+        });
+
+        if (maxRatio > 0 && motorSpeed > 0) {
+          const idealPulley = (nMin * maxRatio) / motorSpeed;
+          setPulleyRatio(Number(idealPulley.toFixed(3)));
+        }
+      }, [nMin, motorSpeed, phi, c1, c2, pairs1, pairs2]); 
+
+      const handleReset = () => {
+        setNMin(100);
+        setNMax(630);
+        setMotorSpeed(1440);
+        setC1(60);
+        setC2(90);
+        setPairs1([
+          { id: Date.now()+1, m: -1 },
+          { id: Date.now()+2, m: 0 },
+          { id: Date.now()+3, m: 1 }
+        ]);
+        setPairs2([
+          { id: Date.now()+4, m: -3 },
+          { id: Date.now()+5, m: 0 },
+          { id: Date.now()+6, m: 3 }
+        ]);
+        setActiveStep(1);
+        setActiveTab(1);
+      };
+
+      const shaft1Speed = motorSpeed * pulleyRatio;
+
+      const calculatePairData = (c, m) => {
+        const targetRatio = Math.pow(phi, m); 
+        const z1 = Math.round(c / (1 + targetRatio));
+        const z2 = c - z1;
+        const actualRatio = z2 / z1;
+        return { z1, z2, targetRatio, actualRatio };
+      };
+
+      const combinations = useMemo(() => {
+        let combs = [];
+        pairs1.forEach(p1 => {
+          const d1 = calculatePairData(c1, p1.m);
+          pairs2.forEach(p2 => {
+            const d2 = calculatePairData(c2, p2.m);
+            const overallRatio = d1.actualRatio * d2.actualRatio;
+            const outputSpeed = shaft1Speed / overallRatio;
+            combs.push({ p1, p2, d1, d2, overallRatio, outputSpeed });
+          });
+        });
+        combs.sort((a, b) => a.outputSpeed - b.outputSpeed);
+        return combs;
+      }, [phi, c1, pairs1, c2, pairs2, shaft1Speed]);
+
+      const speedsMatrix = useMemo(() => {
+        let arr = [];
+        for (let i = 0; i < zCount; i++) {
+          const theoretical = nMin * Math.pow(phi, i);
+          const comb = combinations[i] || null;
+          const actual = comb ? comb.outputSpeed : 0;
+          const error = comb ? Math.abs((actual - theoretical) / theoretical) * 100 : 0;
+          
+          arr.push({ step: i + 1, theoretical, comb, error });
+        }
+        return arr;
+      }, [nMin, phi, zCount, combinations]);
+
+      const avgError = useMemo(() => {
+         if (speedsMatrix.length === 0) return 0;
+         return speedsMatrix.reduce((sum, item) => sum + item.error, 0) / speedsMatrix.length;
+      }, [speedsMatrix]);
+
+      let designStatus = {
+        textColor: 'text-red-700', bgColor: 'bg-red-50', borderColor: 'border-red-200',
+        accentColor: 'accent-red-600', badgeColor: 'bg-red-200 text-red-800',
+        text: '❌ ออกแบบไม่ดี (Err > 5%)'
+      };
+      if (avgError < 3) {
+        designStatus = {
+            textColor: 'text-emerald-700', bgColor: 'bg-emerald-50', borderColor: 'border-emerald-200',
+            accentColor: 'accent-emerald-600', badgeColor: 'bg-emerald-200 text-emerald-800',
+            text: '✅ ใช้งานได้ดีเยี่ยม (Err < 3%)'
+        };
+      } else if (avgError <= 5) {
+        designStatus = {
+            textColor: 'text-amber-700', bgColor: 'bg-amber-50', borderColor: 'border-amber-200',
+            accentColor: 'accent-amber-600', badgeColor: 'bg-amber-200 text-amber-800',
+            text: '⚠️ พอใช้ (Err 3-5%)'
+        };
+      }
+
+      const maxValidStep = Math.min(zCount, combinations.length);
+      const safeActiveStep = Math.min(activeStep, maxValidStep > 0 ? maxValidStep : 1);
+      const activeComb = combinations[safeActiveStep - 1] || combinations[0];
+
+      const activePair1Data = activeComb ? activeComb.d1 : calculatePairData(c1, pairs1[0].m);
+      const activePair2Data = activeComb ? activeComb.d2 : calculatePairData(c2, pairs2[0].m);
+
+      const maxZ3 = combinations.length > 0 ? Math.max(...combinations.map(c => c.d2.z1)) : 0;
+      const maxZ2 = combinations.length > 0 ? Math.max(...combinations.map(c => c.d1.z2)) : 0;
+      
+      let interferenceText = "✓ ไม่มีการชนกันของเฟืองและเพลา";
+      let interferenceColor = "text-blue-700 bg-blue-50 border-blue-200";
+      if (maxZ3 >= c1 && maxZ2 >= c2) {
+        interferenceText = `⚠️ Z3 ชนเพลา 1 (Z3=${maxZ3} ≥ C1) และ Z2 ชนเพลา 3 (Z2=${maxZ2} ≥ C2)`;
+        interferenceColor = "text-red-700 bg-red-50 border-red-200";
+      } else if (maxZ3 >= c1) {
+        interferenceText = `⚠️ เฟือง Z3 ใหญ่เกินไปจนชนเพลาที่ 1 (Z3=${maxZ3} ≥ C1=${c1})`;
+        interferenceColor = "text-red-700 bg-red-50 border-red-200";
+      } else if (maxZ2 >= c2) {
+        interferenceText = `⚠️ เฟือง Z2 ใหญ่เกินไปจนชนเพลาที่ 3 (Z2=${maxZ2} ≥ C2=${c2})`;
+        interferenceColor = "text-red-700 bg-red-50 border-red-200";
+      }
+
+      const visualScale = 2.5; 
+      const cx1 = 150;
+      const cx2 = cx1 + c1 * visualScale;
+      const cx3 = cx2 + c2 * visualScale;
+      const cy = 200;
+
+      const contentWidth = cx3 + 150;
+
+      const baseDuration = 5; 
+      const dur2 = baseDuration * activePair1Data.actualRatio; 
+      const dur3 = dur2 * activePair2Data.actualRatio;
+
+      const r2_g1 = activePair1Data.z2 * visualScale;
+      const r1_g2 = activePair2Data.z1 * visualScale;
+      const isGear1LargerOnShaft2 = r2_g1 > r1_g2;
+
+      const gearShaft2_fromG1 = (
+        <GearSVG 
+          key={`shaft2-g1-${safeActiveStep}`}
+          teeth={activePair1Data.z2} radius={r2_g1} cx={cx2} cy={cy} color="#059669" 
+          duration={dur2} direction="reverse" offsetAngle={180 / activePair1Data.z2}
+        />
+      );
+      const gearShaft2_fromG2 = (
+        <GearSVG 
+          key={`shaft2-g2-${safeActiveStep}`}
+          teeth={activePair2Data.z1} radius={r1_g2} cx={cx2} cy={cy} color="#3b82f6" 
+          duration={dur2} direction="reverse" offsetAngle={0}
+        />
+      );
+
+      const minTeeth = combinations.length > 0 ? Math.min(
+        ...combinations.map(c => Math.min(c.d1.z1, c.d1.z2, c.d2.z1, c.d2.z2))
+      ) : 0;
+
+      let phiStandard = "";
+      let phiStatusColor = "";
+      if (phi > 2.0) {
+        phiStandard = "ค่า φ สูงเกินไป (>2.0) ทำให้ความเร็วรอบกระโดดมากเกินไป";
+        phiStatusColor = "text-red-700 bg-red-50 border-red-200";
+      } else if (phi < 1.05) {
+        phiStandard = "ค่า φ ต่ำเกินไป ความเร็วแต่ละเกียร์ใกล้เคียงกันเกินไป";
+        phiStatusColor = "text-orange-700 bg-orange-50 border-orange-200";
+      } else {
+        const stds = [1.06, 1.12, 1.25, 1.4, 1.6];
+        let closest = stds.reduce((a, b) => Math.abs(b - phi) < Math.abs(a - phi) ? b : a);
+        if (Math.abs(closest - phi) < 0.05) {
+          phiStandard = `ยอดเยี่ยม! ค่า φ ใกล้เคียงมาตรฐาน (Renard ≈ ${closest})`;
+          phiStatusColor = "text-emerald-700 bg-emerald-50 border-emerald-200";
+        } else {
+          phiStandard = "ค่า φ อยู่ในเกณฑ์ที่ใช้งานได้";
+          phiStatusColor = "text-blue-700 bg-blue-50 border-blue-200";
+        }
+      }
+
+      const allS2Speeds = pairs1.map(p1 => shaft1Speed / calculatePairData(c1, p1.m).actualRatio);
+      const allS3Speeds = combinations.map(c => c.outputSpeed);
+      const allSpeedsLog = [shaft1Speed, ...allS2Speeds, ...allS3Speeds].filter(s => s > 0);
+      
+      const minLogSpeed = Math.min(nMin * 0.7, ...allSpeedsLog) || 10;
+      const maxLogSpeed = Math.max(nMax * 1.5, ...allSpeedsLog) || 1000;
+      
+      const getRayY = (speed) => {
+        const h = 300; 
+        const offset = 40; 
+        if (speed <= 0) return offset + h;
+        return offset + h - ((Math.log(speed) - Math.log(minLogSpeed)) / (Math.log(maxLogSpeed) - Math.log(minLogSpeed))) * h;
+      };
+
+      const rx1 = 150; 
+      const rx2 = 450; 
+      const rx3 = 750; 
+
+      const gridLines = [];
+      if (phi > 1.01) {
+        let currentS = nMin;
+        while (currentS >= minLogSpeed) { gridLines.push(currentS); currentS /= phi; }
+        currentS = nMin * phi;
+        while (currentS <= maxLogSpeed) { gridLines.push(currentS); currentS *= phi; }
+      }
+
+      return (
+        <div className="min-h-screen text-slate-800">
+          {/* Navigation Bar */}
+          <div className="bg-white border-b border-slate-200 sticky top-0 z-50 shadow-sm">
+            <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+              <div className="flex space-x-4 md:space-x-8 h-16">
+                <button
+                  onClick={() => setAppMode('theory')}
+                  className={`inline-flex items-center justify-center px-4 py-2 border-b-4 text-sm md:text-base font-bold transition-colors ${
+                    appMode === 'theory' 
+                      ? 'border-blue-600 text-blue-700' 
+                      : 'border-transparent text-slate-500 hover:text-slate-700 hover:border-slate-300'
+                  }`}
+                >
+                  <i className="fas fa-book-open mr-2 text-lg"></i>
+                  บทเรียนทฤษฎี
+                </button>
+                <button
+                  onClick={() => setAppMode('simulator')}
+                  className={`inline-flex items-center justify-center px-4 py-2 border-b-4 text-sm md:text-base font-bold transition-colors ${
+                    appMode === 'simulator' 
+                      ? 'border-blue-600 text-blue-700' 
+                      : 'border-transparent text-slate-500 hover:text-slate-700 hover:border-slate-300'
+                  }`}
+                >
+                  <i className="fas fa-desktop mr-2 text-lg"></i>
+                  โปรแกรมจำลอง (Simulator)
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="p-4 md:p-8">
+            <div className="max-w-7xl mx-auto space-y-6">
+              
+              {/* ========================================== */}
+              {/* VIEW 1: THEORY (ทฤษฎี)                     */}
+              {/* ========================================== */}
+              {appMode === 'theory' && (
+                <div className="space-y-6 animate-in fade-in duration-500">
+                  
+                  <div className="bg-gradient-to-r from-blue-900 to-indigo-800 text-white p-8 md:p-12 rounded-2xl shadow-lg relative overflow-hidden">
+                    <div className="relative z-10">
+                      <h1 className="text-3xl md:text-5xl font-black mb-4">ทฤษฎีการออกแบบชุดเกียร์</h1>
+                      <p className="text-lg md:text-xl text-blue-100 max-w-3xl leading-relaxed">
+                        เรียนรู้หลักการวิศวกรรมเบื้องหลังกระปุกเกียร์อุตสาหกรรม (Machine Tool Gearbox) ตั้งแต่อนุกรมความเร็ว ไปจนถึงการคำนวณระยะห่างศูนย์กลางเพลา
+                      </p>
+                    </div>
+                    <i className="fas fa-cog absolute -right-10 -bottom-10 text-white opacity-10 animate-spin-gear-slow" style={{ fontSize: '20rem' }}></i>
+                  </div>
+
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                    
+                    {/* อนุกรมเรนาร์ด (Renard Series) */}
+                    <div className="bg-white p-6 md:p-8 rounded-2xl shadow-sm border border-slate-200 transition hover:shadow-md">
+                      <div className="flex items-center gap-3 mb-4">
+                        <div className="bg-blue-100 p-3 rounded-lg text-blue-600"><i className="fas fa-chart-line text-xl"></i></div>
+                        <h2 className="text-2xl font-bold text-slate-800">1. อนุกรมความเร็ว (Renard Series)</h2>
+                      </div>
+                      <p className="text-slate-600 leading-relaxed mb-4">
+                        ความเร็วรอบของเครื่องจักรกล (เช่น เครื่องกลึง) มักถูกออกแบบให้เพิ่มขึ้นเป็นขั้นๆ ตาม <strong className="text-slate-800">"อนุกรมเรขาคณิต (Geometric Progression)"</strong> เพื่อให้เปอร์เซ็นต์ความเร็วที่สูญเสียไประหว่างเปลี่ยนเกียร์มีค่าคงที่เสมอ
+                      </p>
+                      <p className="text-slate-600 leading-relaxed mb-6">
+                        ค่าอัตราส่วนที่ใช้คูณเพิ่มนี้เรียกว่า <strong className="text-blue-600">Step Ratio (φ)</strong> ซึ่งอ้างอิงตามมาตรฐาน Renard Series ได้แก่:
+                      </p>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center mb-4">
+                        <div className="bg-slate-50 p-3 rounded-xl border border-slate-100">
+                          <div className="text-xs text-slate-500 font-bold mb-1">R5 Series</div>
+                          <div className="text-lg font-black text-slate-700">φ ≈ 1.58</div>
+                        </div>
+                        <div className="bg-blue-50 p-3 rounded-xl border border-blue-200 ring-1 ring-blue-500 shadow-inner">
+                          <div className="text-xs text-blue-600 font-bold mb-1">R10 Series</div>
+                          <div className="text-lg font-black text-blue-800">φ ≈ 1.25</div>
+                        </div>
+                        <div className="bg-slate-50 p-3 rounded-xl border border-slate-100">
+                          <div className="text-xs text-slate-500 font-bold mb-1">R20 Series</div>
+                          <div className="text-lg font-black text-slate-700">φ ≈ 1.12</div>
+                        </div>
+                        <div className="bg-slate-50 p-3 rounded-xl border border-slate-100">
+                          <div className="text-xs text-slate-500 font-bold mb-1">R40 Series</div>
+                          <div className="text-lg font-black text-slate-700">φ ≈ 1.06</div>
+                        </div>
+                      </div>
+                      <div className="text-xs text-slate-400 text-center">* นิยมใช้ R10 (1.25) มากที่สุดในงานวิศวกรรมเครื่องมือกล</div>
+                    </div>
+
+                    {/* สมการและสัญลักษณ์ */}
+                    <div className="bg-white p-6 md:p-8 rounded-2xl shadow-sm border border-slate-200 transition hover:shadow-md">
+                      <div className="flex items-center gap-3 mb-4">
+                        <div className="bg-purple-100 p-3 rounded-lg text-purple-600"><i className="fas fa-calculator text-xl"></i></div>
+                        <h2 className="text-2xl font-bold text-slate-800">2. นิยามและสมการพื้นฐาน</h2>
+                      </div>
+                      
+                      <div className="space-y-4">
+                        <div className="flex items-start gap-4">
+                          <div className="w-16 font-mono font-bold text-slate-700 text-right">N<sub>max</sub></div>
+                          <div className="flex-1 text-slate-600 text-sm">ความเร็วรอบสูงสุดที่ต้องการ (RPM)</div>
+                        </div>
+                        <div className="flex items-start gap-4">
+                          <div className="w-16 font-mono font-bold text-slate-700 text-right">N<sub>min</sub></div>
+                          <div className="flex-1 text-slate-600 text-sm">ความเร็วรอบต่ำสุดที่ต้องการ (RPM)</div>
+                        </div>
+                        <div className="flex items-start gap-4">
+                          <div className="w-16 font-mono font-bold text-slate-700 text-right">Z</div>
+                          <div className="flex-1 text-slate-600 text-sm">จำนวนระดับความเร็ว (Number of Speeds)</div>
+                        </div>
+                      </div>
+
+                      <div className="mt-6 p-5 bg-purple-50 rounded-xl border border-purple-100">
+                        <div className="text-sm font-bold text-purple-800 mb-2">สมการหา Step Ratio (φ)</div>
+                        <div className="text-2xl md:text-3xl font-serif text-center py-2 text-slate-800">
+                          φ = <sup>Z-1</sup><span className="text-4xl">√</span><span className="inline-block border-t-2 border-slate-800 pt-1 px-2 mx-1">(N<sub>max</sub> / N<sub>min</sub>)</span>
+                        </div>
+                      </div>
+                      
+                      <div className="mt-4 p-5 bg-slate-50 rounded-xl border border-slate-200">
+                        <div className="text-sm font-bold text-slate-700 mb-2">สมการหาความเร็วในระดับใดๆ (N<sub>z</sub>)</div>
+                        <div className="text-xl font-serif text-center py-1 text-slate-800">
+                          N<sub>z</sub> = N<sub>min</sub> × φ<sup>(z-1)</sup>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* กฎระยะห่างศูนย์กลาง */}
+                    <div className="bg-white p-6 md:p-8 rounded-2xl shadow-sm border border-slate-200 transition hover:shadow-md">
+                      <div className="flex items-center gap-3 mb-4">
+                        <div className="bg-emerald-100 p-3 rounded-lg text-emerald-600"><i className="fas fa-chart-area text-xl"></i></div>
+                        <h2 className="text-2xl font-bold text-slate-800">3. กฎระยะห่างศูนย์กลางเพลา</h2>
+                      </div>
+                      <p className="text-slate-600 leading-relaxed mb-4">
+                        ในกระปุกเกียร์ที่เพลา 1 และ 2 ขนานกันและมีเฟืองหลายคู่ขบสลับกันได้ (Sliding Gear) **ระยะห่างระหว่างเพลาจะต้องคงที่เสมอ**
+                      </p>
+                      <p className="text-slate-600 leading-relaxed mb-6">
+                        หากเฟืองทุกตัวใช้ <strong className="text-slate-800">โมดุล (Module, m)</strong> เท่ากัน ผลรวมของจำนวนฟันเฟือง (Center Distance, C) ในกลุ่มเดียวกันจะต้องเท่ากันด้วย
+                      </p>
+                      
+                      <div className="bg-emerald-50 p-6 rounded-xl border border-emerald-100 text-center">
+                        <div className="text-lg font-serif font-bold text-emerald-900 mb-2">
+                          C = Z<sub>ขับ</sub> + Z<sub>ตาม</sub> = ค่าคงที่
+                        </div>
+                        <div className="text-sm text-emerald-700">
+                          (เช่น C1 = 60 หมายความว่า คู่ที่หนึ่ง 30+30=60, คู่ที่สอง 26+34=60)
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* ข้อควรระวังและการตัดโคนฟัน */}
+                    <div className="bg-white p-6 md:p-8 rounded-2xl shadow-sm border border-slate-200 transition hover:shadow-md">
+                      <div className="flex items-center gap-3 mb-4">
+                        <div className="bg-red-100 p-3 rounded-lg text-red-600"><i className="fas fa-exclamation-triangle text-xl"></i></div>
+                        <h2 className="text-2xl font-bold text-slate-800">4. ข้อจำกัดและการตัดโคนฟัน</h2>
+                      </div>
+                      
+                      <div className="space-y-4">
+                        <div className="p-4 border border-orange-200 rounded-xl bg-orange-50">
+                          <h3 className="font-bold text-orange-800 mb-1">ปัญหาตัดโคนฟัน (Undercutting)</h3>
+                          <p className="text-sm text-orange-900 leading-relaxed">
+                            ในการผลิตเฟืองด้วยมุมกดมาตรฐาน 20° หากเฟืองมีขนาดเล็กเกินไป ใบมีดจะกินลึกเข้าไปที่โคนฟัน ทำให้ฟันเฟืองอ่อนแอและหักง่าย <br/>
+                            <strong className="text-red-600">กฎเหล็ก: เฟืองทุกตัวต้องมีจำนวนฟัน Z ≥ 17</strong>
+                          </p>
+                        </div>
+
+                        <div className="p-4 border border-red-200 rounded-xl bg-red-50">
+                          <h3 className="font-bold text-red-800 mb-1">การชนเพลา (Kinematic Interference)</h3>
+                          <p className="text-sm text-red-900 leading-relaxed">
+                            เฟืองบนเพลาที่ 2 ไม่ควรมีขนาดใหญ่เกินไปจนขอบของเฟืองไปชนหรือเสียดสีกับแกนของเพลาที่ 1 หรือเพลาที่ 3 <br/>
+                            <strong className="text-red-600">จุดเช็ค: Z<sub>3</sub> ต้องน้อยกว่า C<sub>1</sub></strong>
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+
+                  </div>
+
+                  <div className="flex justify-center mt-10 mb-6">
+                    <button 
+                      onClick={() => setAppMode('simulator')}
+                      className="bg-blue-600 hover:bg-blue-700 text-white px-8 py-4 rounded-full font-bold text-lg shadow-lg hover:shadow-xl transition-all flex items-center gap-3 transform hover:-translate-y-1"
+                    >
+                      <i className="fas fa-desktop text-2xl"></i>
+                      เข้าสู่โปรแกรมจำลองการออกแบบเกียร์
+                      <i className="fas fa-arrow-circle-right text-2xl ml-2"></i>
+                    </button>
+                  </div>
+
+                </div>
+              )}
+
+              {/* ========================================== */}
+              {/* VIEW 2: SIMULATOR (โปรแกรมจำลอง)            */}
+              {/* ========================================== */}
+              {appMode === 'simulator' && (
+                <div className="space-y-6 animate-in fade-in duration-500">
+                  {/* Header Section */}
+                  <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200">
+                    <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+                      <div>
+                        <h1 className="text-3xl font-bold text-slate-900 flex items-center gap-3">
+                          <i className="fas fa-cog text-blue-600 text-3xl"></i>
+                          การออกแบบเกียร์ 3 เพลา ({zCount}-Speed Gearbox)
+                        </h1>
+                        <p className="text-slate-500 mt-2 text-lg">
+                          โครงสร้างส่งกำลัง 2 ขั้น (เพลา 1→2 และ 2→3) ได้ความเร็วรวม {pairs1.length} × {pairs2.length} = {zCount} ระดับ
+                        </p>
+                      </div>
+                      <div className="bg-indigo-50 border border-indigo-100 px-5 py-3 rounded-xl text-center shadow-sm">
+                        <div className="text-xs text-indigo-500 font-bold uppercase">ความเร็วทั้งหมด</div>
+                        <div className="text-3xl font-black text-indigo-700">{zCount} <span className="text-base font-medium">เกียร์</span></div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                    
+                    {/* Column Left (3/12): Parameters */}
+                    <div className="lg:col-span-3 space-y-6">
+                      <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200">
+                        <div className="flex justify-between items-center mb-4">
+                          <h2 className="text-lg font-bold text-slate-800 flex items-center gap-2">
+                            <i className="fas fa-calculator text-purple-500"></i>
+                            1. ตัวแปรตั้งต้น
+                          </h2>
+                          <button 
+                            onClick={handleReset}
+                            className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-slate-500 hover:text-red-600 bg-slate-100 hover:bg-red-50 px-2 py-1.5 rounded transition-colors"
+                            title="รีเซ็ตเป็น 9-Speed"
+                          >
+                            <i className="fas fa-undo"></i> Reset
+                          </button>
+                        </div>
+                        
+                        <div className="space-y-4 text-sm">
+                          <div>
+                            <label className="block font-medium text-slate-700 mb-1">N<sub>min</sub> (ต่ำสุด) : <span className="font-bold text-purple-700">{nMin}</span> RPM</label>
+                            <input type="range" min="10" max="300" step="10" value={nMin} onChange={(e) => setNMin(Number(e.target.value))} className="w-full h-2 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-purple-600"/>
+                          </div>
+                          <div>
+                            <label className="block font-medium text-slate-700 mb-1">N<sub>max</sub> (สูงสุด) : <span className="font-bold text-purple-700">{nMax}</span> RPM</label>
+                            <input type="range" min="200" max="3000" step="10" value={nMax} onChange={(e) => setNMax(Number(e.target.value))} className="w-full h-2 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-purple-600"/>
+                          </div>
+                          
+                          <hr className="my-3 border-slate-200" />
+                          
+                          <div>
+                            <h3 className="font-bold text-slate-800 flex items-center gap-2 mb-3">
+                              <i className="fas fa-bolt text-orange-500"></i>
+                              ระบบขับกำลัง (Drive)
+                            </h3>
+                            <div className="mb-3">
+                              <div className="flex justify-between items-end mb-1">
+                                <label className="block text-xs font-medium text-slate-700">รอบมอเตอร์ (RPM)</label>
+                                <input type="number" value={motorSpeed} onChange={(e) => setMotorSpeed(Number(e.target.value))} className="w-16 px-1 py-0.5 text-right text-xs border border-slate-300 rounded bg-slate-50"/>
+                              </div>
+                              <input type="range" min="700" max="3000" step="10" value={motorSpeed} onChange={(e) => setMotorSpeed(Number(e.target.value))} className="w-full h-2 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-orange-500"/>
+                            </div>
+                            
+                            <div className={`p-3 rounded-lg border shadow-sm ${designStatus.bgColor} ${designStatus.borderColor} transition-colors`}>
+                              <div className="flex justify-between items-end mb-2">
+                                <label className={`block text-xs font-bold ${designStatus.textColor} flex items-center gap-1`}>
+                                  อัตราทดสายพาน <span className="bg-white text-[9px] px-1.5 py-0.5 rounded shadow-sm opacity-90">Auto-Tuned</span>
+                                </label>
+                                <input type="number" value={pulleyRatio} step="0.001" onChange={(e) => setPulleyRatio(Number(e.target.value))} className={`w-16 px-1 py-0.5 text-right text-xs border rounded font-bold ${designStatus.textColor}`}/>
+                              </div>
+                              <input type="range" min="0.01" max="4.0" step="0.01" value={pulleyRatio} onChange={(e) => setPulleyRatio(Number(e.target.value))} className={`w-full h-1.5 rounded-lg appearance-none cursor-pointer ${designStatus.accentColor} bg-white/50`}/>
+                              <div className="flex justify-between items-center mt-2">
+                                <span className={`text-[10px] font-bold ${designStatus.textColor}`}>N(เพลา1) = {shaft1Speed.toFixed(0)} RPM</span>
+                              </div>
+                              <div className="mt-2 text-center">
+                                <span className={`text-[10px] font-bold px-2 py-1.5 rounded-md shadow-sm ${designStatus.badgeColor} w-full block`}>
+                                    {designStatus.text}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="mt-6 p-4 bg-purple-50 rounded-xl border border-purple-100 text-center shadow-inner">
+                          <h3 className="text-xs font-semibold text-purple-900 mb-1">Step Ratio (φ)</h3>
+                          <div className="text-3xl font-black text-purple-600">{phi.toFixed(4)}</div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Column Middle (4/12): Gear Groups Config */}
+                    <div className="lg:col-span-4 bg-white p-6 rounded-2xl shadow-sm border border-slate-200 flex flex-col">
+                      <h2 className="text-lg font-bold mb-4 text-slate-800 flex items-center gap-2">
+                        <i className="fas fa-cog text-emerald-500"></i>
+                        2. โครงสร้างชุดเฟือง
+                      </h2>
+                      
+                      <div className="flex border-b border-slate-200 mb-4">
+                        <button onClick={() => setActiveTab(1)} className={`flex-1 py-2 font-bold border-b-2 text-sm transition-colors ${activeTab === 1 ? 'border-emerald-500 text-emerald-600' : 'border-transparent text-slate-400 hover:text-slate-600'}`}>
+                          กลุ่มที่ 1 ({pairs1.length} คู่)
+                        </button>
+                        <button onClick={() => setActiveTab(2)} className={`flex-1 py-2 font-bold border-b-2 text-sm transition-colors ${activeTab === 2 ? 'border-blue-500 text-blue-600' : 'border-transparent text-slate-400 hover:text-slate-600'}`}>
+                          กลุ่มที่ 2 ({pairs2.length} คู่)
+                        </button>
+                      </div>
+
+                      {/* Tab 1 */}
+                      {activeTab === 1 && (
+                        <div className="flex-1 space-y-4 animate-in fade-in duration-200">
+                          <div className="bg-emerald-50 p-4 rounded-xl border border-emerald-100 shadow-sm">
+                            <div className="flex justify-between mb-2">
+                              <label className="block text-xs font-bold text-emerald-800">ผลรวมฟันเฟือง (C1) ≡ ระยะเพลา 1→2</label>
+                              <span className="font-black text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded text-sm">{c1}</span>
+                            </div>
+                            <input type="range" min="40" max="150" step="1" value={c1} onChange={(e) => setC1(Number(e.target.value))} className="w-full h-2 bg-emerald-200 rounded-lg appearance-none cursor-pointer accent-emerald-600"/>
+                          </div>
+                          
+                          <div className="flex justify-between items-center px-1 pt-2">
+                            <span className="text-xs font-bold text-slate-500">จับคู่เฟืองเพลา 1 ไป 2</span>
+                            <button 
+                              onClick={handleAddPair1}
+                              className="text-xs bg-emerald-100 hover:bg-emerald-200 text-emerald-700 px-3 py-1.5 rounded-md font-bold flex items-center gap-1 transition-colors shadow-sm"
+                            ><i className="fas fa-plus"></i> เพิ่มคู่เฟือง</button>
+                          </div>
+
+                          <div className="space-y-3 max-h-[320px] overflow-y-auto pr-2 pb-2 hide-scroll">
+                            {pairs1.map((pair, idx) => {
+                              const data = calculatePairData(c1, pair.m);
+                              return (
+                                <div key={pair.id} className="p-3 border border-slate-200 rounded-xl bg-white shadow-sm flex items-center gap-3 hover:border-emerald-300 transition-colors">
+                                  <div className="w-7 h-7 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center text-xs font-black shadow-inner shrink-0">{idx + 1}</div>
+                                  <div className="flex-1 text-xs">
+                                    <select value={pair.m} onChange={(e) => {
+                                        const newPairs = [...pairs1];
+                                        newPairs[idx].m = Number(e.target.value);
+                                        setPairs1(newPairs);
+                                    }} className="w-full border border-slate-200 bg-slate-50 p-1.5 font-bold text-slate-700 rounded-md focus:ring-emerald-500 focus:border-emerald-500">
+                                      {Array.from({length: 33}, (_, i) => i - 16).map(val => (
+                                        <option key={val} value={val}>
+                                          {val === 0 ? 'อัตราทด 1:1' : val < 0 ? `ทดเร่ง φ^${Math.abs(val)}` : `ทดช้าลง 1:φ^${val}`}
+                                        </option>
+                                      ))}
+                                    </select>
+                                    <div className="mt-2 text-emerald-700 flex justify-between px-1 bg-emerald-50 rounded p-1">
+                                      <span>Z1: <b className="text-sm">{data.z1}</b></span>
+                                      <span>Z2: <b className="text-sm">{data.z2}</b></span>
+                                      <span className="opacity-70">1:{data.actualRatio.toFixed(2)}</span>
+                                    </div>
+                                  </div>
+                                  {pairs1.length > 1 && (
+                                    <button onClick={() => handleRemovePair1(pair.id)} className="p-2 text-slate-300 hover:text-red-500 hover:bg-red-50 rounded-lg shrink-0 transition-colors">
+                                      <i className="fas fa-trash"></i>
+                                    </button>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Tab 2 */}
+                      {activeTab === 2 && (
+                        <div className="flex-1 space-y-4 animate-in fade-in duration-200">
+                          <div className="bg-blue-50 p-4 rounded-xl border border-blue-100 shadow-sm">
+                            <div className="flex justify-between mb-2">
+                              <label className="block text-xs font-bold text-blue-800">ผลรวมฟันเฟือง (C2) ≡ ระยะเพลา 2→3</label>
+                              <span className="font-black text-blue-700 bg-blue-100 px-2 py-0.5 rounded text-sm">{c2}</span>
+                            </div>
+                            <input type="range" min="40" max="150" step="1" value={c2} onChange={(e) => setC2(Number(e.target.value))} className="w-full h-2 bg-blue-200 rounded-lg appearance-none cursor-pointer accent-blue-600"/>
+                          </div>
+                          
+                          <div className="flex justify-between items-center px-1 pt-2">
+                            <span className="text-xs font-bold text-slate-500">จับคู่เฟืองเพลา 2 ไป 3</span>
+                            <button 
+                              onClick={handleAddPair2}
+                              className="text-xs bg-blue-100 hover:bg-blue-200 text-blue-700 px-3 py-1.5 rounded-md font-bold flex items-center gap-1 transition-colors shadow-sm"
+                            ><i className="fas fa-plus"></i> เพิ่มคู่เฟือง</button>
+                          </div>
+
+                          <div className="space-y-3 max-h-[320px] overflow-y-auto pr-2 pb-2 hide-scroll">
+                            {pairs2.map((pair, idx) => {
+                              const data = calculatePairData(c2, pair.m);
+                              return (
+                                <div key={pair.id} className="p-3 border border-slate-200 rounded-xl bg-white shadow-sm flex items-center gap-3 hover:border-blue-300 transition-colors">
+                                  <div className="w-7 h-7 rounded-full bg-blue-100 text-blue-700 flex items-center justify-center text-xs font-black shadow-inner shrink-0">{idx + 1}</div>
+                                  <div className="flex-1 text-xs">
+                                    <select value={pair.m} onChange={(e) => {
+                                        const newPairs = [...pairs2];
+                                        newPairs[idx].m = Number(e.target.value);
+                                        setPairs2(newPairs);
+                                    }} className="w-full border border-slate-200 bg-slate-50 p-1.5 font-bold text-slate-700 rounded-md focus:ring-blue-500 focus:border-blue-500">
+                                      {Array.from({length: 33}, (_, i) => i - 16).map(val => (
+                                        <option key={val} value={val}>
+                                          {val === 0 ? 'อัตราทด 1:1' : val < 0 ? `ทดเร่ง φ^${Math.abs(val)}` : `ทดช้าลง 1:φ^${val}`}
+                                        </option>
+                                      ))}
+                                    </select>
+                                    <div className="mt-2 text-blue-700 flex justify-between px-1 bg-blue-50 rounded p-1">
+                                      <span>Z3: <b className="text-sm">{data.z1}</b></span>
+                                      <span>Z4: <b className="text-sm">{data.z2}</b></span>
+                                      <span className="opacity-70">1:{data.actualRatio.toFixed(2)}</span>
+                                    </div>
+                                  </div>
+                                  {pairs2.length > 1 && (
+                                    <button onClick={() => handleRemovePair2(pair.id)} className="p-2 text-slate-300 hover:text-red-500 hover:bg-red-50 rounded-lg shrink-0 transition-colors">
+                                      <i className="fas fa-trash"></i>
+                                    </button>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Column Right (5/12): Results Table */}
+                    <div className="lg:col-span-5 bg-white p-6 rounded-2xl shadow-sm border border-slate-200 flex flex-col">
+                      <div className="flex justify-between items-end mb-4">
+                        <h2 className="text-lg font-bold text-slate-800 flex items-center gap-2">
+                          <i className="fas fa-table text-indigo-500"></i>
+                          3. ความเร็วเพลาเอาต์พุต
+                        </h2>
+                        <span className="text-xs text-slate-500 bg-slate-100 px-2 py-1 rounded-md border border-slate-200">คลิกที่แถวเพื่อดูภาพจำลอง</span>
+                      </div>
+                      
+                      <div className="overflow-x-auto rounded-xl border border-slate-200 flex-1 hide-scroll" style={{ maxHeight: '420px'}}>
+                        <table className="w-full text-xs text-left">
+                          <thead className="bg-slate-100 sticky top-0 text-slate-600 uppercase z-10 text-[10px] tracking-wider">
+                            <tr>
+                              <th className="px-4 py-3 font-bold">Step</th>
+                              <th className="px-4 py-3 font-bold text-emerald-700">เพลา 1→2 (Z1/Z2)</th>
+                              <th className="px-4 py-3 font-bold text-blue-700">เพลา 2→3 (Z3/Z4)</th>
+                              <th className="px-4 py-3 font-bold text-right">RPM จริง</th>
+                              <th className="px-4 py-3 font-bold text-right">Err%</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {speedsMatrix.map((item, idx) => {
+                              if(!item.comb) return null;
+                              const isActive = item.step === safeActiveStep;
+                              
+                              return (
+                                <tr 
+                                  key={idx} 
+                                  onClick={() => setActiveStep(item.step)}
+                                  className={`cursor-pointer transition-colors hover:bg-indigo-50 ${isActive ? 'bg-indigo-100/60' : 'bg-white'}`}
+                                >
+                                  <td className="px-4 py-3 font-black text-slate-700 border-l-4 border-transparent" style={{ borderLeftColor: isActive ? '#6366f1' : 'transparent' }}>
+                                    Z<sub>{item.step}</sub>
+                                  </td>
+                                  <td className="px-4 py-3 text-emerald-700 font-bold bg-emerald-50/30">
+                                    {item.comb.d1.z1} / {item.comb.d1.z2}
+                                  </td>
+                                  <td className="px-4 py-3 text-blue-700 font-bold bg-blue-50/30">
+                                    {item.comb.d2.z1} / {item.comb.d2.z2}
+                                  </td>
+                                  <td className="px-4 py-3 text-right">
+                                    <div className="font-black text-indigo-700 text-sm">{item.comb.outputSpeed.toFixed(1)}</div>
+                                    <div className="text-[10px] text-slate-400 font-medium">ทฤษฎี: {item.theoretical.toFixed(1)}</div>
+                                  </td>
+                                  <td className="px-4 py-3 text-right">
+                                    <span className={`px-2 py-1 rounded-md font-bold shadow-sm ${item.error < 2 ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'}`}>
+                                      {item.error.toFixed(1)}%
+                                    </span>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Engineering Analysis Panel */}
+                  <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200">
+                    <h2 className="text-xl font-bold mb-5 text-slate-800 flex items-center gap-2">
+                      <i className="fas fa-lightbulb text-amber-500 text-2xl"></i>
+                      บทวิเคราะห์และคำแนะนำทางวิศวกรรม
+                    </h2>
+                    
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                      <div className={`p-5 rounded-xl border shadow-sm ${phiStatusColor}`}>
+                        <div className="flex items-center gap-3 mb-2">
+                          <i className="fas fa-chart-line text-xl opacity-80"></i>
+                          <h3 className="font-bold text-lg">อัตราความก้าวหน้า (Step Ratio, φ)</h3>
+                        </div>
+                        <div className="text-3xl font-black mb-2">{phi.toFixed(4)}</div>
+                        <p className="text-sm leading-relaxed opacity-90 font-medium">{phiStandard}</p>
+                      </div>
+
+                      <div className={`p-5 rounded-xl border shadow-sm ${designStatus.bgColor} ${designStatus.borderColor} ${designStatus.textColor}`}>
+                        <div className="flex items-center gap-3 mb-2">
+                          <i className="fas fa-calculator text-xl opacity-80"></i>
+                          <h3 className="font-bold text-lg">ความคลาดเคลื่อนเฉลี่ย (Avg Error)</h3>
+                        </div>
+                        <div className="text-3xl font-black mb-2">{avgError.toFixed(2)}%</div>
+                        <p className="text-sm leading-relaxed opacity-90 font-medium">
+                          {avgError > 5 ? "ความคลาดเคลื่อนสูง! แนะนำให้ปรับอัตราทดสายพาน หรือจัดเรียงอัตราทดเกียร์ใหม่" : "โครงสร้างเกียร์และสายพานลงตัว ใช้งานได้ดีเยี่ยม"}
+                        </p>
+                      </div>
+
+                      <div className={`p-5 rounded-xl border shadow-sm ${minTeeth < 17 ? 'text-orange-700 bg-orange-50 border-orange-200' : 'text-blue-700 bg-blue-50 border-blue-200'}`}>
+                        <div className="flex items-center gap-3 mb-2">
+                          <i className="fas fa-exclamation-triangle text-xl opacity-80"></i>
+                          <h3 className="font-bold text-lg">เกณฑ์ตัดโคนฟัน (Undercutting)</h3>
+                        </div>
+                        <div className="text-3xl font-black mb-2">Z<sub>min</sub> = {minTeeth}</div>
+                        <p className="text-sm leading-relaxed opacity-90 font-medium">
+                          {minTeeth < 17 ? "⚠️ เฟืองบางตัวมีฟันน้อยกว่า 17 ซี่ เสี่ยงต่อการเกิด Undercut เพิ่มระยะ C1, C2 เพื่อแก้ปัญหา" : "✓ จำนวนฟันเฟืองทุกตัวผ่านเกณฑ์ (≥17 ฟัน) ปลอดภัยจากปัญหาตัดโคนฟัน"}
+                        </p>
+                      </div>
+
+                      <div className={`p-5 rounded-xl border shadow-sm ${interferenceColor}`}>
+                        <div className="flex items-center gap-3 mb-2">
+                          <i className="fas fa-times-circle text-xl opacity-80"></i>
+                          <h3 className="font-bold text-lg">ตรวจสอบการชน (Interference)</h3>
+                        </div>
+                        <div className="text-3xl font-black mb-2">{maxZ3 >= c1 || maxZ2 >= c2 ? "พบการชน!" : "ผ่านเกณฑ์"}</div>
+                        <p className="text-sm leading-relaxed opacity-90 font-medium">
+                          {interferenceText} 
+                          {maxZ3 >= c1 || maxZ2 >= c2 ? " แนะนำให้เพิ่มระยะ C1/C2 หรือจัดวางเพลาแบบสามเหลี่ยม" : ""}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* RAY DIAGRAM */}
+                  <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200 overflow-hidden relative">
+                    <h2 className="text-xl font-bold mb-2 text-slate-800 flex items-center gap-2">
+                      <i className="fas fa-chart-area text-pink-500 text-2xl"></i>
+                      แผนภาพความเร็ว (Ray Diagram / Speed Chart)
+                    </h2>
+                    <p className="text-slate-500 mb-6 text-sm">กราฟลอการิทึมแสดงการเปลี่ยนความเร็วของแต่ละเพลา (แกน Y = RPM สเกล Log, แกน X = เพลา I, II, III)</p>
+
+                    <div className="relative w-full bg-slate-50 rounded-xl flex justify-center items-center py-6 overflow-hidden border border-slate-200 shadow-inner">
+                      <svg viewBox={`0 0 900 400`} className="w-full max-w-4xl h-auto" style={{ maxHeight: '450px' }}>
+                        <line x1={rx1} y1="30" x2={rx1} y2="350" stroke="#cbd5e1" strokeWidth="2" strokeDasharray="5 5" />
+                        <line x1={rx2} y1="30" x2={rx2} y2="350" stroke="#cbd5e1" strokeWidth="2" strokeDasharray="5 5" />
+                        <line x1={rx3} y1="30" x2={rx3} y2="350" stroke="#cbd5e1" strokeWidth="2" strokeDasharray="5 5" />
+                        
+                        <text x={rx1} y="20" textAnchor="middle" fill="#475569" fontSize="16" fontWeight="bold">เพลา 1 (Input)</text>
+                        <text x={rx2} y="20" textAnchor="middle" fill="#475569" fontSize="16" fontWeight="bold">เพลา 2</text>
+                        <text x={rx3} y="20" textAnchor="middle" fill="#475569" fontSize="16" fontWeight="bold">เพลา 3 (Output)</text>
+
+                        {gridLines.map((spd, i) => {
+                          const yPos = getRayY(spd);
+                          if (yPos < 30 || yPos > 370) return null; 
+                          return (
+                            <g key={`grid-${i}`}>
+                              <line x1="80" y1={yPos} x2="850" y2={yPos} stroke="#e2e8f0" strokeWidth="1" />
+                              <text x="70" y={yPos + 4} textAnchor="end" fill="#94a3b8" fontSize="11" fontFamily="Prompt">{spd.toFixed(0)}</text>
+                            </g>
+                          );
+                        })}
+                        <text x="70" y="20" textAnchor="end" fill="#64748b" fontSize="12" fontWeight="bold">RPM</text>
+
+                        {combinations.map((comb, idx) => {
+                          const isActive = (idx + 1 === safeActiveStep);
+                          const s1 = shaft1Speed;
+                          const s2 = shaft1Speed / comb.d1.actualRatio;
+                          const s3 = comb.outputSpeed;
+                          
+                          const y1 = getRayY(s1);
+                          const y2 = getRayY(s2);
+                          const y3 = getRayY(s3);
+
+                          const strokeColor = isActive ? "#ec4899" : "#cbd5e1"; 
+                          const strokeWidth = isActive ? 4 : 1.5;
+                          const zIndex = isActive ? 10 : 1;
+
+                          return (
+                            <g key={`ray-${idx}`} style={{ zIndex }}>
+                              <line x1={rx1} y1={y1} x2={rx2} y2={y2} stroke={isActive ? "#10b981" : strokeColor} strokeWidth={strokeWidth} opacity={isActive ? 1 : 0.6} />
+                              <line x1={rx2} y1={y2} x2={rx3} y2={y3} stroke={isActive ? "#3b82f6" : strokeColor} strokeWidth={strokeWidth} opacity={isActive ? 1 : 0.6} />
+                              
+                              {isActive && (
+                                <>
+                                  <circle cx={rx1} cy={y1} r="6" fill="#10b981" stroke="white" strokeWidth="2" />
+                                  <circle cx={rx2} cy={y2} r="6" fill="#0ea5e9" stroke="white" strokeWidth="2" />
+                                  <circle cx={rx3} cy={y3} r="8" fill="#3b82f6" stroke="white" strokeWidth="2" />
+                                  <rect x={rx3 + 15} y={y3 - 12} width="65" height="24" rx="4" fill="#3b82f6" />
+                                  <text x={rx3 + 47} y={y3 + 4} textAnchor="middle" fill="white" fontSize="12" fontWeight="bold" fontFamily="Prompt">{s3.toFixed(0)}</text>
+                                </>
+                              )}
+                            </g>
+                          );
+                        })}
+                      </svg>
+                    </div>
+                  </div>
+
+                  {/* Bottom Section: 3-Shaft Visualizer */}
+                  <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200 overflow-hidden relative">
+                    <h2 className="text-xl font-bold mb-2 text-slate-800 flex items-center gap-2">
+                      <i className="fas fa-play-circle text-purple-500 text-2xl"></i>
+                      ภาพจำลองการทำงานกลไก (Kinematic Model)
+                    </h2>
+                    <p className="text-slate-500 mb-6 text-sm">เลื่อนปรับเกียร์ Z1 ถึง Z{zCount} เพื่อดูการขบกันและเส้นทางกำลัง (กราฟด้านบนและภาพด้านล่างจะอัปเดตพร้อมกัน)</p>
+
+                    <div className="max-w-2xl mx-auto mb-8 bg-indigo-50/50 p-6 rounded-2xl border border-indigo-100 shadow-sm">
+                      <div className="flex justify-between items-end mb-4">
+                        <label className="block font-bold text-slate-700 text-lg">
+                          จำลองระดับเกียร์ (Step) : <span className="text-indigo-600 text-3xl ml-2 font-black">Z{safeActiveStep}</span>
+                        </label>
+                        <div className="text-right bg-white px-5 py-2.5 rounded-xl shadow-sm border border-slate-100">
+                          <span className="text-xs text-slate-500 block uppercase tracking-wider font-bold mb-1">ความเร็วสุทธิ (เพลา 3)</span>
+                          <span className="font-black text-2xl text-indigo-700">
+                            {activeComb ? activeComb.outputSpeed.toFixed(0) : 0} RPM
+                          </span>
+                        </div>
+                      </div>
+                      <input 
+                        type="range" min="1" max={maxValidStep} step="1" 
+                        value={safeActiveStep} onChange={(e) => setActiveStep(Number(e.target.value))} 
+                        className="w-full h-3 bg-indigo-200 rounded-lg appearance-none cursor-pointer accent-indigo-600 shadow-inner"
+                      />
+                      <div className="flex justify-between text-xs font-bold text-slate-400 mt-3 px-1">
+                        <span>Z1 (ความเร็วต่ำสุด)</span>
+                        <span>Z{maxValidStep} (ความเร็วสูงสุด)</span>
+                      </div>
+                    </div>
+
+                    <div className="relative w-full bg-slate-900 rounded-2xl flex justify-center items-center p-4 md:p-10 overflow-hidden shadow-xl border border-slate-800">
+                      <svg viewBox={`0 0 ${contentWidth} 400`} className="w-full h-auto drop-shadow-2xl" preserveAspectRatio="xMidYMid meet">
+                        
+                        <line x1={cx1-50} y1={cy} x2={cx3+50} y2={cy} stroke="rgba(255,255,255,0.15)" strokeWidth="3" strokeDasharray="10 10" />
+                        
+                        <circle cx={cx1} cy={cy} r="6" fill="#f8fafc" />
+                        <circle cx={cx2} cy={cy} r="6" fill="#f8fafc" />
+                        <circle cx={cx3} cy={cy} r="6" fill="#f8fafc" />
+
+                        <GearSVG teeth={activePair1Data.z1} radius={activePair1Data.z1 * visualScale} cx={cx1} cy={cy} color="#10b981" duration={baseDuration} direction="normal" offsetAngle={0} />
+                        {isGear1LargerOnShaft2 ? [gearShaft2_fromG1, gearShaft2_fromG2] : [gearShaft2_fromG2, gearShaft2_fromG1]}
+                        <GearSVG teeth={activePair2Data.z2} radius={activePair2Data.z2 * visualScale} cx={cx3} cy={cy} color="#2563eb" duration={dur3} direction="normal" offsetAngle={180 / activePair2Data.z2} />
+
+                        {activePair2Data.z1 >= c1 && (
+                          <>
+                            <circle cx={cx2} cy={cy} r={activePair2Data.z1 * visualScale} fill="rgba(239, 68, 68, 0.3)" stroke="#ef4444" strokeWidth="4" className="animate-pulse" />
+                            <g transform={`translate(${(cx1+cx2)/2}, ${cy - 40})`}>
+                              <rect x="-65" y="-15" width="130" height="28" rx="4" fill="#ef4444" />
+                              <text x="0" y="4" textAnchor="middle" fill="white" fontSize="14" fontWeight="bold" fontFamily="Prompt">⚠️ Z3 ชนเพลา 1</text>
+                            </g>
+                          </>
+                        )}
+                        {activePair1Data.z2 >= c2 && (
+                          <>
+                            <circle cx={cx2} cy={cy} r={activePair1Data.z2 * visualScale} fill="rgba(239, 68, 68, 0.3)" stroke="#ef4444" strokeWidth="4" className="animate-pulse" />
+                            <g transform={`translate(${(cx2+cx3)/2}, ${cy - 40})`}>
+                              <rect x="-65" y="-15" width="130" height="28" rx="4" fill="#ef4444" />
+                              <text x="0" y="4" textAnchor="middle" fill="white" fontSize="14" fontWeight="bold" fontFamily="Prompt">⚠️ Z2 ชนเพลา 3</text>
+                            </g>
+                          </>
+                        )}
+
+                        <g transform={`translate(${cx1}, ${cy + 130})`}>
+                          <rect x="-70" y="-15" width="140" height="45" rx="8" fill="rgba(255,255,255,0.95)" />
+                          <text x="0" y="2" textAnchor="middle" fill="#0f172a" fontSize="13" fontWeight="bold" fontFamily="Prompt">เพลา 1 (Input)</text>
+                          <text x="0" y="20" textAnchor="middle" fill="#10b981" fontSize="13" fontWeight="bold" fontFamily="Prompt">Z1 = {activePair1Data.z1} ฟัน</text>
+                        </g>
+
+                        <g transform={`translate(${cx2}, ${cy + 130})`}>
+                          <rect x="-80" y="-15" width="160" height="65" rx="8" fill="rgba(255,255,255,0.95)" />
+                          <text x="0" y="2" textAnchor="middle" fill="#0f172a" fontSize="13" fontWeight="bold" fontFamily="Prompt">เพลา 2 (Intermediate)</text>
+                          <text x="0" y="20" textAnchor="middle" fill="#059669" fontSize="13" fontWeight="bold" fontFamily="Prompt">Z2 = {activePair1Data.z2} ฟัน (รับ)</text>
+                          <text x="0" y="38" textAnchor="middle" fill="#3b82f6" fontSize="13" fontWeight="bold" fontFamily="Prompt">Z3 = {activePair2Data.z1} ฟัน (ส่ง)</text>
+                        </g>
+
+                        <g transform={`translate(${cx3}, ${cy + 130})`}>
+                          <rect x="-70" y="-15" width="140" height="45" rx="8" fill="rgba(255,255,255,0.95)" />
+                          <text x="0" y="2" textAnchor="middle" fill="#0f172a" fontSize="13" fontWeight="bold" fontFamily="Prompt">เพลา 3 (Output)</text>
+                          <text x="0" y="20" textAnchor="middle" fill="#2563eb" fontSize="13" fontWeight="bold" fontFamily="Prompt">Z4 = {activePair2Data.z2} ฟัน</text>
+                        </g>
+                        
+                        <g transform={`translate(0, ${cy - 85})`}>
+                          <line x1={cx1} y1="75" x2={cx1} y2="0" stroke="#475569" strokeWidth="1" strokeDasharray="4 4" />
+                          <line x1={cx2} y1="75" x2={cx2} y2="0" stroke="#475569" strokeWidth="1" strokeDasharray="4 4" />
+                          <line x1={cx3} y1="75" x2={cx3} y2="0" stroke="#475569" strokeWidth="1" strokeDasharray="4 4" />
+
+                          <line x1={cx1} y1="0" x2={cx2} y2="0" stroke="#94a3b8" strokeWidth="2" />
+                          <polygon points={`${cx1},0 ${cx1+8},-4 ${cx1+8},4`} fill="#94a3b8" />
+                          <polygon points={`${cx2},0 ${cx2-8},-4 ${cx2-8},4`} fill="#94a3b8" />
+                          <rect x={(cx1+cx2)/2 - 45} y="-12" width="90" height="24" rx="12" fill="#0f172a" stroke="#64748b" strokeWidth="1" />
+                          <text x={(cx1+cx2)/2} y="4" textAnchor="middle" fill="#10b981" fontSize="12" fontWeight="bold" fontFamily="Prompt">C1 = {c1} ฟัน</text>
+
+                          <line x1={cx2} y1="0" x2={cx3} y2="0" stroke="#94a3b8" strokeWidth="2" />
+                          <polygon points={`${cx2},0 ${cx2+8},-4 ${cx2+8},4`} fill="#94a3b8" />
+                          <polygon points={`${cx3},0 ${cx3-8},-4 ${cx3-8},4`} fill="#94a3b8" />
+                          <rect x={(cx2+cx3)/2 - 45} y="-12" width="90" height="24" rx="12" fill="#0f172a" stroke="#64748b" strokeWidth="1" />
+                          <text x={(cx2+cx3)/2} y="4" textAnchor="middle" fill="#3b82f6" fontSize="12" fontWeight="bold" fontFamily="Prompt">C2 = {c2} ฟัน</text>
+                        </g>
+
+                        <g transform={`translate(${cx1}, ${cy - 120})`}>
+                          <text x="0" y="0" textAnchor="middle" fill="white" fontSize="14" fontWeight="bold" fontFamily="Prompt">{shaft1Speed.toFixed(0)} RPM</text>
+                        </g>
+                        <g transform={`translate(${cx2}, ${cy - 120})`}>
+                          <text x="0" y="0" textAnchor="middle" fill="white" fontSize="14" fontWeight="bold" fontFamily="Prompt">{(shaft1Speed / activePair1Data.actualRatio).toFixed(0)} RPM</text>
+                        </g>
+                        <g transform={`translate(${cx3}, ${cy - 120})`}>
+                          <rect x="-50" y="-18" width="100" height="26" rx="4" fill="#4f46e5" />
+                          <text x="0" y="0" textAnchor="middle" fill="white" fontSize="14" fontWeight="bold" fontFamily="Prompt">{(shaft1Speed / (activePair1Data.actualRatio * activePair2Data.actualRatio)).toFixed(0)} RPM</text>
+                        </g>
+                      </svg>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<App />);
+  </script>
+</body>
+</html>
